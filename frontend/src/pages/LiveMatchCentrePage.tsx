@@ -182,6 +182,23 @@ export function LiveMatchCentrePage() {
     onInningsSummary: handleInningsSummary,
   });
 
+  // Fallback live ball sync when WebSocket is unavailable on restrictive networks
+  useEffect(() => {
+    if (wsStatus === 'connected') return;
+    const timer = window.setInterval(() => {
+      const lastSeq = balls.length > 0 ? balls[balls.length - 1].seq : 0;
+      matchApi
+        .getBalls(id, lastSeq)
+        .then((res) => {
+          if (res.balls.length > 0) {
+            res.balls.forEach(handleBall);
+          }
+        })
+        .catch(() => {});
+    }, 2500);
+    return () => window.clearInterval(timer);
+  }, [wsStatus, id, balls, handleBall]);
+
   if (isLoading) {
     return (
       <div className="space-y-4">
