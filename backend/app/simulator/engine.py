@@ -35,6 +35,7 @@ from app.services.seed_service import (
 from app.services.stats_service import (
     compute_innings_scorecard,
     format_overs,
+    invalidate_match_cache,
     serialize_ball,
 )
 from app.utils.locks import get_match_lock
@@ -548,6 +549,8 @@ async def simulate_one_delivery(
 
     async with get_match_lock(match_id):
         result_holder = await mongo_manager.run_transaction(_txn)
+
+    invalidate_match_cache(match_id)
 
     # Stamp exact post-commit server timestamp (ms) for skew-free broadcast latency measurement
     result_holder["ball_event"]["serverTsMs"] = int(time.time() * 1000)

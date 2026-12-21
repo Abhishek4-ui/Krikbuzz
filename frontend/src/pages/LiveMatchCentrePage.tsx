@@ -22,7 +22,7 @@ import { LeaderboardPanel } from '../components/leaderboard/LeaderboardPanel';
 import { FanChatPanel } from '../components/chat/FanChatPanel';
 import { AskMatchPanel } from '../components/ai/AskMatchPanel';
 import { MatchCardSkeleton } from '../components/common/Skeleton';
-import type { BallEvent, ChatMessage, InningsSummary, LeaderboardEntry } from '../types';
+import type { BallEvent, ChatMessage, InningsSummary, LeaderboardEntry, MatchSnapshot } from '../types';
 
 type MatchTab =
   | 'live'
@@ -101,9 +101,29 @@ export function LiveMatchCentrePage() {
         if (prev.some((b) => b.seq === ball.seq)) return prev;
         return [...prev, ball].slice(-150);
       });
-      // Refresh match snapshot & user predictions smoothly
-      queryClient.invalidateQueries({ queryKey: ['match', id] });
-      queryClient.invalidateQueries({ queryKey: ['my-predictions', id] });
+      // Instant optimistic scoreboard update (<10ms) without waiting for HTTP round-trip
+      queryClient.setQueryData<MatchSnapshot | undefined>(['match', id], (old) => {
+        if (!old || ball.seq <= old.current_sequence) return old;
+        const [ovWhole, ovRem] = String(ball.overs || '0.0').split('.').map(Number);
+        const legalBalls = (Number.isFinite(ovWhole) ? ovWhole : 0) * 6 + (Number.isFinite(ovRem) ? ovRem : 0);
+        const runRate = legalBalls > 0 ? Number(((ball.score / (legalBalls / 6))).toFixed(2)) : 0;
+        return {
+          ...old,
+          score: ball.score,
+          wickets: ball.wickets,
+          overs: ball.overs,
+          legal_balls: legalBalls,
+          run_rate: runRate,
+          current_sequence: ball.seq,
+          current_innings: ball.innings,
+          upcoming_prediction_over: Math.max(old.upcoming_prediction_over, ball.over + 1),
+        };
+      });
+      // Background sync full scorecard on wickets, over completion, or every 3rd ball
+      if (ball.isWicket || ball.overs.endsWith('.0') || ball.seq % 3 === 0) {
+        queryClient.invalidateQueries({ queryKey: ['match', id] });
+        queryClient.invalidateQueries({ queryKey: ['my-predictions', id] });
+      }
     },
     [id, queryClient]
   );

@@ -1,5 +1,7 @@
+import asyncio
+import time
 from collections import defaultdict
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from pymongo import ASCENDING, DESCENDING
 
@@ -11,6 +13,13 @@ from app.models.documents import (
     MATCHES_COLLECTION,
 )
 from app.services.seed_service import get_team_batting_order
+
+_snapshot_cache: Dict[str, Tuple[float, Dict[str, Any]]] = {}
+SNAPSHOT_CACHE_TTL_SECONDS = 1.5
+
+
+def invalidate_match_cache(match_id: str) -> None:
+    _snapshot_cache.pop(match_id, None)
 
 
 def format_overs(legal_balls: int) -> str:
@@ -238,7 +247,13 @@ async def compute_innings_scorecard(
     }
 
 
-async def build_match_snapshot(match_id: str) -> Optional[Dict[str, Any]]:
+async def build_match_snapshot(match_id: str, bypass_cache: bool = False) -> Optional[Dict[str, Any]]:
+    now = time.monotonic()
+    if not bypass_cache:
+        cached = _snapshot_cache.get(match_id)
+        if cached is not None and (now - cached[0]) < SNAPSHOT_CACHE_TTL_SECONDS:
+            return cached[1]
+
     db = get_db()
     match_doc = await db[MATCHES_COLLECTION].find_one({"_id": match_id})
     if match_doc is None:
@@ -247,10 +262,18 @@ async def build_match_snapshot(match_id: str) -> Optional[Dict[str, Any]]:
     current_innings_num = match_doc.get("current_innings", 1)
     current_cycle = match_doc.get("current_cycle", 1)
 
-    # Fetch all innings for the current match cycle (1st and 2nd innings)
-    cycle_innings_docs = await db[INNINGS_COLLECTION].find(
-        {"match_id": match_id, "cycle": current_cycle}
-    ).sort("innings_number", ASCENDING).to_list(length=5)
+    # Fetch cycle innings and innings summaries concurrently
+    cycle_innings_docs, summaries = await asyncio.gather(
+        db[INNINGS_COLLECTION]
+        .find({"match_id": match_id, "cycle": current_cycle})
+        .sort("innings_number", ASCENDING)
+        .to_list(length=5),
+        db[INNINGS_SUMMARIES_COLLECTION]
+        .find({"match_id": match_id})
+        .sort("innings", DESCENDING)
+        .limit(4)
+        .to_list(length=4),
+    )
 
     current_innings_doc = None
     for doc in cycle_innings_docs:
@@ -260,11 +283,14 @@ async def build_match_snapshot(match_id: str) -> Optional[Dict[str, Any]]:
     if current_innings_doc is None and cycle_innings_docs:
         current_innings_doc = cycle_innings_docs[-1]
 
-    scorecards = []
+    # Compute all cycle innings scorecards concurrently
+    scorecards = list(
+        await asyncio.gather(
+            *(compute_innings_scorecard(match_id, doc) for doc in cycle_innings_docs)
+        )
+    )
     current_scorecard = None
-    for doc in cycle_innings_docs:
-        sc = await compute_innings_scorecard(match_id, doc)
-        scorecards.append(sc)
+    for doc, sc in zip(cycle_innings_docs, scorecards):
         if current_innings_doc and doc["innings_number"] == current_innings_doc["innings_number"]:
             current_scorecard = sc
 
@@ -274,7 +300,6 @@ async def build_match_snapshot(match_id: str) -> Optional[Dict[str, Any]]:
     wickets = current_innings_doc["wickets"] if current_innings_doc else 0
     target = current_innings_doc.get("target") if current_innings_doc else None
 
-    # Active batsmen and current bowler stats
     active_batsmen = []
     current_bowler_stats = None
     if current_scorecard:
@@ -288,8 +313,6 @@ async def build_match_snapshot(match_id: str) -> Optional[Dict[str, Any]]:
                 current_bowler_stats = bw
                 break
 
-    # Upcoming over for predictions (1-based)
-    # If current over has already had a ball (legal or illegal), upcoming open over is next over
     current_over_in_progress = (legal_balls // 6) + 1
     balls_in_current_over = await db[BALLS_COLLECTION].count_documents(
         {
@@ -304,9 +327,6 @@ async def build_match_snapshot(match_id: str) -> Optional[Dict[str, Any]]:
         else current_over_in_progress
     )
 
-    summaries = await db[INNINGS_SUMMARIES_COLLECTION].find(
-        {"match_id": match_id}
-    ).sort("innings", DESCENDING).limit(4).to_list(length=4)
     serialized_summaries = [
         {
             "id": s["_id"],
@@ -325,7 +345,7 @@ async def build_match_snapshot(match_id: str) -> Optional[Dict[str, Any]]:
         for s in summaries
     ]
 
-    return {
+    snapshot = {
         "id": match_doc["_id"],
         "team_a": match_doc["team_a"],
         "team_b": match_doc["team_b"],
@@ -355,3 +375,5 @@ async def build_match_snapshot(match_id: str) -> Optional[Dict[str, Any]]:
         "scorecards": scorecards,
         "innings_summaries": serialized_summaries,
     }
+    _snapshot_cache[match_id] = (time.monotonic(), snapshot)
+    return snapshot
