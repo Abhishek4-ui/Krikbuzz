@@ -6,6 +6,7 @@ import { TeamBadge } from '../components/common/TeamBadge';
 import { MatchCardSkeleton } from '../components/common/Skeleton';
 import { LeaderboardPanel } from '../components/leaderboard/LeaderboardPanel';
 import { PredictionPanel } from '../components/predictions/PredictionPanel';
+import type { MatchSnapshot } from '../types';
 
 export function HomePage() {
   const {
@@ -15,7 +16,24 @@ export function HomePage() {
     refetch,
   } = useQuery({
     queryKey: ['matches'],
-    queryFn: matchApi.listMatches,
+    queryFn: async () => {
+      const res = await matchApi.listMatches();
+      try {
+        localStorage.setItem('krikbuzz_cached_matches', JSON.stringify(res));
+      } catch {
+        // ignore quota errors
+      }
+      return res;
+    },
+    initialData: () => {
+      try {
+        const raw = localStorage.getItem('krikbuzz_cached_matches');
+        return raw ? (JSON.parse(raw) as MatchSnapshot[]) : undefined;
+      } catch {
+        return undefined;
+      }
+    },
+    initialDataUpdatedAt: 0,
     refetchInterval: 4000,
   });
 

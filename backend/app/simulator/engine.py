@@ -37,6 +37,7 @@ from app.services.stats_service import (
     format_overs,
     invalidate_match_cache,
     serialize_ball,
+    warm_match_cache,
 )
 from app.utils.locks import get_match_lock
 from app.utils.redis_client import redis_manager
@@ -562,6 +563,8 @@ async def simulate_one_delivery(
         await ws_manager.publish_event(match_id, result_holder["match_status_event"])
 
     if schedule_background_tasks:
+        # Pre-warm RAM snapshot asynchronously so incoming fan HTTP requests never wait on MongoDB Atlas
+        asyncio.create_task(warm_match_cache(match_id))
         # Non-blocking async AI commentary via bounded worker queue (M6A)
         commentary_worker.enqueue(match_id, result_holder["ball_doc"])
 

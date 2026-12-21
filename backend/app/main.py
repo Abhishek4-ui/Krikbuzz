@@ -11,6 +11,7 @@ from app.config import get_settings
 from app.database import mongo_manager
 from app.routers import admin, ask, auth, chat, leaderboard, matches, predictions
 from app.services.seed_service import seed_database
+from app.services.stats_service import warm_match_cache
 from app.simulator.engine import commentary_worker, simulator_runner
 from app.utils.redis_client import redis_manager
 from app.websocket.manager import ws_manager
@@ -27,6 +28,7 @@ async def lifespan(app: FastAPI):
     # Startup
     await mongo_manager.connect()
     await seed_database()
+    await warm_match_cache("demo")
     await redis_manager.connect()
     await redis_manager.start_subscriber(ws_manager.broadcast_local)
     commentary_worker.start()
@@ -64,6 +66,11 @@ app.include_router(leaderboard.router)
 app.include_router(chat.router)
 app.include_router(ask.router)
 app.include_router(admin.router)
+
+
+@app.get("/", tags=["Health"])
+async def root() -> Dict[str, str]:
+    return {"service": "krikbuzz-live-backend", "status": "ok"}
 
 
 @app.get("/api/health", tags=["Health"])

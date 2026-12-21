@@ -59,8 +59,25 @@ export function LiveMatchCentrePage() {
     refetch,
   } = useQuery({
     queryKey: ['match', id],
-    queryFn: () => matchApi.getMatch(id),
-    refetchInterval: 5000,
+    queryFn: async () => {
+      const res = await matchApi.getMatch(id);
+      try {
+        localStorage.setItem(`krikbuzz_cached_match_${id}`, JSON.stringify(res));
+      } catch {
+        // ignore quota errors
+      }
+      return res;
+    },
+    initialData: () => {
+      try {
+        const raw = localStorage.getItem(`krikbuzz_cached_match_${id}`);
+        return raw ? (JSON.parse(raw) as MatchSnapshot) : undefined;
+      } catch {
+        return undefined;
+      }
+    },
+    initialDataUpdatedAt: 0,
+    refetchInterval: 8000,
   });
 
   const { data: leaderboardData } = useQuery({

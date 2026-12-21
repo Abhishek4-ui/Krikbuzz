@@ -15,11 +15,19 @@ from app.models.documents import (
 from app.services.seed_service import get_team_batting_order
 
 _snapshot_cache: Dict[str, Tuple[float, Dict[str, Any]]] = {}
-SNAPSHOT_CACHE_TTL_SECONDS = 1.5
+SNAPSHOT_CACHE_TTL_SECONDS = 5.0
 
 
 def invalidate_match_cache(match_id: str) -> None:
     _snapshot_cache.pop(match_id, None)
+
+
+async def warm_match_cache(match_id: str) -> None:
+    """Pre-warm the match snapshot in RAM right after a ball commits so HTTP reads take <1ms."""
+    try:
+        await build_match_snapshot(match_id, bypass_cache=True)
+    except Exception:
+        pass
 
 
 def format_overs(legal_balls: int) -> str:
